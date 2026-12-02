@@ -93,6 +93,8 @@
   .pad.L{background:radial-gradient(circle at 35% 30%,#6aa8ee,var(--L))}
   .pad.R{background:radial-gradient(circle at 35% 30%,#ffb565,var(--R))}
   .pad.down{transform:translateY(6px) scale(.95);box-shadow:0 2px 0 rgba(0,0,0,.2),0 0 0 10px rgba(255,255,255,.65);filter:brightness(1.12)}
+  .dbg{position:fixed;left:50%;bottom:8px;transform:translateX(-50%);width:min(440px,46vw);max-height:40vh;overflow:hidden;margin:0;padding:6px 8px;background:rgba(20,20,30,.82);color:#9f9;font:11px/1.35 ui-monospace,Menlo,Consolas,monospace;border-radius:8px;pointer-events:none;z-index:7;white-space:pre-wrap}
+  .dbg.hide{display:none}
   .result{position:fixed;inset:0;background:rgba(40,30,50,.45);display:none;align-items:center;justify-content:center;z-index:9}
   .result.show{display:flex}
   .card{background:#fff;border-radius:26px;padding:26px 34px;text-align:center;min-width:300px;animation:pop .25s}
@@ -125,6 +127,8 @@
       <h4>タイミング補正</h4>
       <p><label><input type="range" id="calib" min="-200" max="200" value="0" step="10"> <span id="calibV">0</span> ms</label><br>
       Bluetoothスピーカーなどで音が遅れて聞こえ、ちょうどで押しても「おそい」と出る場合は＋側に動かしてください。</p>
+      <h4>タッチのデバッグ表示</h4>
+      <p><label><input type="checkbox" id="dbgOn"> 画面下に、ボタンに触れた・離れた・OSに取り消された記録を出す</label></p>
       <h4>メトロノームの音量</h4>
       <p><label><input type="range" id="clickVol" min="0" max="100" value="80" step="5"> <span id="clickVolV">80</span>%</label></p>
       <h4>コース</h4>
@@ -161,6 +165,7 @@
   </div>
   <button class="pad R" id="padR">みぎて</button>
 </div>
+<pre class="dbg hide" id="dbg"></pre>
 <div class="result" id="result"><div class="card">
   <div class="stars" id="rStars"></div>
   <div class="score" id="rScore"></div>
@@ -478,10 +483,11 @@ function press(h,t){
   for(const n of st.notes[h]){if(n.rest||n.state!=="pending")continue;const d=Math.abs(n.start-b);if(d<=st.winB&&d<bd){bd=d;best=n;}}
   if(best){
     best.delta=(b-best.start)*st.spb*1000;const tt=timingText(best);
+    lastRes="ヒット";
     if(best.d>=2){best.state="holding";best.tText=tt==="ぴったり!"?"":tt;st.hold[h]=best;if(best.lab){best.lab.textContent="おしたまま…";best.lab.setAttribute("class","jlabel");}}
     else judge(best,true,tt);
   }else if(b>=-st.winB){
-    st.extras++;const tx=el("text",{x:LEFT+b*bw+HEADOFF,y:trackY(h)-38,class:"extra"},st.svg);tx.textContent="よけい";setTimeout(()=>tx.remove(),900);
+    lastRes="よけい(近くに音符なし)";st.extras++;const tx=el("text",{x:LEFT+b*bw+HEADOFF,y:trackY(h)-38,class:"extra"},st.svg);tx.textContent="よけい";setTimeout(()=>tx.remove(),900);
   }
 }
 function release(h,t){
@@ -516,29 +522,49 @@ function finish(){
 const keyDown={R:false,L:false};
 const KEYMAP={KeyF:"L",KeyD:"L",KeyJ:"R",KeyK:"R"};
 const logical=ph=>course==="both"?"B":ph;
-function down(ph,t){
-  if(keyDown[ph])return;keyDown[ph]=true;$("pad"+ph).classList.add("down");
-  if(course==="both"&&keyDown.R&&keyDown.L)return; // りょうて いっしょは 1かい
-  const h=logical(ph);liveOn(h);press(h,t);
+// ボタンごとに「いま触れている指（またはキー）」を集合で持つ。
+// 1本でも触れていれば押している扱い。離した合図を取りこぼしても、次に同じ指IDが来れば正しく戻る。
+const held={R:new Set(),L:new Set()};
+let lastRes="";
+function down(ph,t,src){
+  const s=held[ph],was=s.size>0;s.add(src);
+  if(was){dbg(ph,"down(無視:おしたまま)",src,t);return;}
+  keyDown[ph]=true;$("pad"+ph).classList.add("down");
+  if(course==="both"&&keyDown.R&&keyDown.L){dbg(ph,"down(りょうて同時)",src,t);return;}
+  const h=logical(ph);liveOn(h);lastRes="";press(h,t);dbg(ph,"down",src,t,lastRes);
 }
-function up(ph,t){
-  if(!keyDown[ph])return;keyDown[ph]=false;$("pad"+ph).classList.remove("down");
+function up(ph,t,src,why){
+  const s=held[ph];if(!s.has(src))return;s.delete(src);
+  dbg(ph,why||"up",src,t);
+  if(s.size>0)return;
+  keyDown[ph]=false;$("pad"+ph).classList.remove("down");
   if(course==="both"&&(keyDown.R||keyDown.L))return;
   const h=logical(ph);liveOff(h);release(h,t);
 }
+// ---- デバッグ表示（保護者向けで ON）----
+const dbgLines=[];
+function dbg(ph,type,src,t,res){
+  if(!$("dbgOn").checked)return;
+  const b=st&&st.playing&&!st.demo?beatOf(t).toFixed(2)+"拍":"-";
+  dbgLines.unshift(`${(performance.now()/1000).toFixed(2)} ${ph==="L"?"左":"右"} ${type} [${src}] ${b}${res?" → "+res:""}`);
+  dbgLines.length=Math.min(dbgLines.length,10);
+  $("dbg").textContent=`おしている 左:${[...held.L].join(",")||"-"} 右:${[...held.R].join(",")||"-"}\n`+dbgLines.join("\n");
+}
 addEventListener("keydown",e=>{
   if(e.code==="Space"){e.preventDefault();if(e.repeat)return;if($("result").classList.contains("show")){$("result").classList.remove("show");}startRun(false);return;}
-  const h=KEYMAP[e.code];if(!h)return;e.preventDefault();if(e.repeat)return;ac();down(h,evTime(e));
+  const h=KEYMAP[e.code];if(!h)return;e.preventDefault();if(e.repeat)return;ac();down(h,evTime(e),"key");
 });
-addEventListener("keyup",e=>{const h=KEYMAP[e.code];if(!h)return;e.preventDefault();up(h,evTime(e));});
-addEventListener("blur",()=>{const t=ctx?audioNow():0;up("R",t);up("L",t);});
+addEventListener("keyup",e=>{const h=KEYMAP[e.code];if(!h)return;e.preventDefault();up(h,evTime(e),"key");});
+addEventListener("blur",()=>{const t=ctx?audioNow():0;for(const ph of ["L","R"])[...held[ph]].forEach(src=>up(ph,t,src,"blur"));});
 for(const h of ["L","R"]){
   const p=$("pad"+h);
-  p.addEventListener("pointerdown",e=>{e.preventDefault();ac();p.setPointerCapture(e.pointerId);down(h,evTime(e));});
-  const u=e=>up(h,evTime(e));
-  p.addEventListener("pointerup",u);p.addEventListener("pointercancel",u);
+  p.addEventListener("pointerdown",e=>{e.preventDefault();ac();try{p.setPointerCapture(e.pointerId)}catch(_){}down(h,evTime(e),"p"+e.pointerId);});
+  p.addEventListener("pointerup",e=>up(h,evTime(e),"p"+e.pointerId,"up"));
+  p.addEventListener("pointercancel",e=>up(h,evTime(e),"p"+e.pointerId,"cancel(OSが取り消し)"));
+  p.addEventListener("lostpointercapture",e=>up(h,evTime(e),"p"+e.pointerId,"lostcapture"));
   p.addEventListener("contextmenu",e=>e.preventDefault());
 }
+$("dbgOn").onchange=e=>{$("dbg").classList.toggle("hide",!e.target.checked);dbgLines.length=0;$("dbg").textContent="デバッグ表示 ON：ボタンを押すと ここに記録が出ます";};
 $("btnGo").onclick=e=>{e.target.blur();startRun(false);};
 $("btnDemo").onclick=e=>{e.target.blur();startRun(true);};
 $("btnStop").onclick=e=>{e.target.blur();stop();};
